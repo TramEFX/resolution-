@@ -170,6 +170,7 @@ doc is updated *and* the entry says which section moved.
 | D-079 | 2026-10-15 | tests | The one-minute edit's own clips through the editor, where they are | active |
 | B-065 | 2026-10-15 | ui | An empty viewer's hint was cut at both ends in a narrow viewer | fixed |
 | D-080 | 2026-10-15 | color | What the Color page still lacks, and the choice each needs | proposed, for Truman |
+| B-066 | 2026-12-03 | ui | An agent's `timeline.open` is undone at its next edit while a draft waits: the edits go to the old draft | open |
 
 D-001 to D-004 were recorded when this log was started, from the docs as of `3d38ba2`; they
 summarise decisions made before it existed and point to where the full reasoning lives.
@@ -4504,3 +4505,46 @@ recommendation, so they can be approved at once.
 7. **Highlight Difference's command** (D-070): `color.highlightDifference`, a Ui command beside
    `color.highlight`.
    - *Recommended:* yes, with the D-068 batch.
+
+### B-066 — An agent's `timeline.open` is undone at its next edit while a draft waits: the edits go to the old draft
+**Area:** ui · **Status:** open · **Caught by:** running it. A real edit was built over MCP in
+editor mode (`mcp --editor`): a 35-kill montage cut from a "selects" timeline into a new "kills"
+timeline. Checking the result afterwards showed the clips in the wrong timeline.
+
+**Symptom:** a draft of the "selects" timeline was waiting for the user. The agent then ran these
+commands, each reported ok:
+1. `timeline.open` on the "kills" timeline;
+2. one atomic `run_batch` of 35 `timeline.place` calls;
+3. one atomic `run_batch` of 35 `markers.add` calls.
+
+None of the 70 edits reached "kills". All went to "selects (agent draft)": they overwrote the first
+72 s of the user's selects and added 35 markers on top of the user's own 35. Nothing told the agent
+its `timeline.open` had been dropped. It was repaired with the agent's `undo` (70 steps), with no
+user edits in between. The run was then repeated with the user opening "kills" in the editor, and
+no draft waiting. That time the edits went to a new "kills (agent draft)", as intended.
+
+**Cause:** `agent_edit` in `apps/resolution-app/src/worker.rs` checks every agent command before
+running it. If a draft exists and the active timeline is not that draft, it runs `timeline.open`
+on the draft first. D-027 meant this for the *user* switching timelines ("If the user has opened
+another timeline in the meantime, the draft is opened again first"). The check cannot tell who
+opened the other timeline. So the agent's own `timeline.open` works, then is reversed silently
+when its next command runs. The worker keeps a single `draft` slot, so an agent cannot hold a
+draft of a second timeline either.
+
+**Why it is dangerous:** the agent's edits land on a timeline it did not ask for, with every
+response ok. `inspect` describes the reopened draft, so the agent only finds out by checking the
+timeline's name. Atomic batches make it worse: the whole wrong edit lands in one step.
+
+**Fix (proposed, not built):**
+1. **Now:** while a draft waits, refuse an agent's command when the agent has opened a timeline
+   other than that draft or its original. Say why: "Your draft of "<name>" is waiting for the
+   user to accept or reject it". Also refuse the `timeline.open` itself, so the agent learns at
+   once, not at its next edit. Add a worker test:
+   1. an agent edits A (a draft is made);
+   2. the agent opens B;
+   3. the agent's next edit is refused;
+   4. A's draft is unchanged.
+2. **Later (a D- entry):** drafts per timeline, keyed by the original. An agent's `timeline.open`
+   on B then starts B's own draft at its first edit, and the banner shows each waiting draft.
+3. Either way, every agent edit's response should name the timeline it changed, so a wrong target
+   shows in the reply itself.
